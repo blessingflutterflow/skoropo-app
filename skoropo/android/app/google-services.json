@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "808484903553",
+    "project_id": "skoropo",
+    "storage_bucket": "skoropo.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:808484903553:android:66ecdf8d6c9ff64815cb80",
+        "android_client_info": {
+          "package_name": "com.example.skoropo"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCPTznH0o5ySnZ4Uy3WQJvRVeGYMQTICP4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
