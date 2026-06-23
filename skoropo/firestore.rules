@@ -24,50 +24,70 @@ service cloud.firestore {
       return isSignedIn() && userDoc().role == 'customer';
     }
 
+    // Admin: verified by role field in their own user doc.
+    // The client cannot write their own role (update rule below blocks it).
+    function isAdmin() {
+      return isSignedIn() && userDoc().role == 'admin';
+    }
+
     // ── users/{uid} ──────────────────────────────────────────
-    // Anyone can create their own profile on signup.
-    // Only the owner can read or update their own profile.
-    // No one can delete (soft-delete only via status field).
     match /users/{uid} {
       allow create: if isSignedIn() && isOwner(uid);
-      allow read:   if isSignedIn() && isOwner(uid);
-      allow update: if isSignedIn() && isOwner(uid)
-                    // Prevent role escalation — only admin Cloud Function may change role
-                    && (!request.resource.data.diff(resource.data).affectedKeys()
-                           .hasAny(['role']));
+
+      // Owner reads own doc; admin reads any user doc
+      allow read:   if isSignedIn() && (isOwner(uid) || isAdmin());
+
+      // Owner updates own doc but cannot change role or verificationStatus.
+      // Admin can update any user doc (including isVerified, role changes).
+      allow update: if isSignedIn() && (
+                      (isOwner(uid)
+                        && !request.resource.data.diff(resource.data).affectedKeys()
+                               .hasAny(['role', 'verificationStatus']))
+                      || isAdmin()
+                    );
+
       allow delete: if false;
     }
 
     // ── bookings/{bookingId} ─────────────────────────────────
     match /bookings/{bookingId} {
-      // Customer creates booking
+      // Customer creates their own booking
       allow create: if isSignedIn()
                     && request.resource.data.customerId == request.auth.uid
                     && request.resource.data.status == 'pending';
 
-      // Customer reads their own; provider reads any (filtered in app by status/uid)
+      // Customer reads own booking; provider reads bookings assigned to them OR
+      // their accepted/active jobs (providerId); admin reads all.
+      // Removed bare isProvider() — no provider may read another customer's booking.
       allow read: if isSignedIn()
                   && (resource.data.customerId == request.auth.uid
                       || resource.data.providerId == request.auth.uid
-                      || isProvider());
+                      || resource.data.assignedProviderId == request.auth.uid
+                      || isAdmin());
 
-      // Provider can accept (set status to 'accepted' + their uid)
       allow update: if isSignedIn()
                     && (
-                      // Provider accepting
-                      (resource.data.status == 'pending'
-                        && request.resource.data.status == 'accepted'
-                        && request.resource.data.providerId == request.auth.uid)
+                      isAdmin()
 
-                      // Provider advancing stages
+                      // Provider accepting via Firestore transaction:
+                      // verifies assignedProviderId == uid before writing providerId
+                      || (resource.data.status == 'pending'
+                          && resource.data.assignedProviderId == request.auth.uid
+                          && request.resource.data.status == 'accepted'
+                          && request.resource.data.providerId == request.auth.uid)
+
+                      // Provider advancing job stages (en_route → arrived → etc.)
                       || (resource.data.providerId == request.auth.uid
                           && request.resource.data.diff(resource.data).affectedKeys()
                                .hasOnly(['status', 'updatedAt']))
 
-                      // Provider declining — adds their uid to declinedBy
+                      // Provider declining — clears assignedProviderId (triggers onBookingDeclined)
+                      // Only the currently assigned provider may decline
                       || (resource.data.status == 'pending'
+                          && resource.data.assignedProviderId == request.auth.uid
+                          && request.resource.data.assignedProviderId == null
                           && request.resource.data.diff(resource.data).affectedKeys()
-                               .hasOnly(['status', 'declinedBy'])
+                               .hasOnly(['assignedProviderId', 'declinedBy'])
                           && isProvider())
 
                       // Customer or provider cancelling
@@ -80,11 +100,50 @@ service cloud.firestore {
     }
 
     // ── provider_locations/{uid} ─────────────────────────────
-    // Provider writes their own location. Customer with an active booking can read.
+    // Provider writes/deletes their own location.
+    // Customers can read provider locations (needed for TrackingScreen).
+    // Admin can read all.
+    // Other providers cannot read each other's locations.
     match /provider_locations/{uid} {
       allow write:  if isSignedIn() && isOwner(uid);
-      allow read:   if isSignedIn(); // scoped further in the app by bookingId check
       allow delete: if isSignedIn() && isOwner(uid);
+      allow read:   if isSignedIn() && (isOwner(uid) || isAdmin() || isCustomer());
+    }
+
+    // ── users/{uid}/kyc/{docId} ─────────────────────────────
+    // Provider writes their own KYC submission (via Cloud Function — Admin SDK bypasses).
+    // Client write only allowed for initial submission metadata (actual status set by CF).
+    // Admin reads all KYC docs.
+    match /users/{uid}/kyc/{docId} {
+      allow read:   if isSignedIn() && (isOwner(uid) || isAdmin());
+      allow create: if isSignedIn() && isOwner(uid);
+      allow update, delete: if false;
+    }
+
+    // ── users/{uid}/withdrawals/{wid} ───────────────────────
+    // Provider reads/creates their own withdrawal records.
+    // Admin reads all. Cloud Functions write via Admin SDK (bypasses rules).
+    match /users/{uid}/withdrawals/{wid} {
+      allow read:   if isSignedIn() && (isOwner(uid) || isAdmin());
+      allow create: if isSignedIn() && isOwner(uid);
+      allow update, delete: if false;
+    }
+
+    // ── services/{serviceId} ─────────────────────────────────
+    // Anyone can read active services (needed for order flow, including guests).
+    // Only admin can write.
+    match /services/{serviceId} {
+      allow read:   if true;
+      allow write:  if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // ── config/{docId} ───────────────────────────────────────
+    // Pricing config readable by any signed-in user (needed for order flow).
+    // Only admin can write.
+    match /config/{docId} {
+      allow read:  if isSignedIn();
+      allow write: if isAdmin();
     }
 
     // ── Deny everything else ─────────────────────────────────

@@ -6,7 +6,9 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_text.dart';
-import '../../home/screens/home_screen.dart';
+import '../../../core/models/service_model.dart';
+import '../../../core/repositories/service_repository.dart';
+import 'verification_gate_screen.dart';
 
 class AuthScreen extends StatefulWidget {
   const AuthScreen({super.key});
@@ -29,10 +31,11 @@ class _AuthScreenState extends State<AuthScreen>
   String? _errorMsg;
 
   // Role selection for signup
-  String _role = 'provider'; // default per spec
+  String _role = 'customer'; // Default to customer
 
   // Services offered (providers only — multi-select)
   final Set<String> _services = {'laundry'};
+  List<ServiceModel> _activeServices = [];
 
   late final AnimationController _sheetCtrl;
   late final Animation<Offset>   _sheetSlide;
@@ -40,11 +43,23 @@ class _AuthScreenState extends State<AuthScreen>
   @override
   void initState() {
     super.initState();
+    _loadServices();
     _sheetCtrl = AnimationController(
         vsync: this, duration: const Duration(milliseconds: 600));
     _sheetSlide = Tween(begin: const Offset(0, 0.3), end: Offset.zero)
         .animate(CurvedAnimation(parent: _sheetCtrl, curve: Curves.easeOutCubic));
     _sheetCtrl.forward();
+  }
+
+  Future<void> _loadServices() async {
+    final services = await ServiceRepository.getActiveServices();
+    if (!mounted) return;
+    setState(() {
+      _activeServices = services;
+      if (_services.isEmpty && services.isNotEmpty) {
+        _services.add(services.first.slug);
+      }
+    });
   }
 
   @override
@@ -100,7 +115,7 @@ class _AuthScreenState extends State<AuthScreen>
 
       if (!mounted) return;
       Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => const HomeScreen()),
+        MaterialPageRoute(builder: (_) => const VerificationGateScreen()),
       );
     } on FirebaseAuthException catch (e) {
       setState(() => _errorMsg = _friendlyError(e.code));
@@ -292,6 +307,7 @@ class _AuthScreenState extends State<AuthScreen>
                                 if (_role == 'provider') ...[
                                   _ServiceSelector(
                                     selected:  _services,
+                                    activeServices: _activeServices,
                                     onToggle:  (s) => setState(() {
                                       _services.contains(s)
                                           ? _services.remove(s)
@@ -543,57 +559,63 @@ class _AuthScreenState extends State<AuthScreen>
 // ──────────────────────────────────────────────────────────
 class _ServiceSelector extends StatelessWidget {
   final Set<String>          selected;
+  final List<ServiceModel>   activeServices;
   final ValueChanged<String> onToggle;
-  const _ServiceSelector({required this.selected, required this.onToggle});
+  const _ServiceSelector({required this.selected, required this.activeServices, required this.onToggle});
 
-  static const _options = [
-    (value: 'laundry', label: 'Laundry',  icon: PhosphorIconsBold.tShirt),
-    (value: 'barber',  label: 'Barber',   icon: PhosphorIconsBold.scissors),
-    (value: 'cleaning',label: 'Cleaning', icon: PhosphorIconsBold.broom),
-  ];
+  PhosphorIconData _getIcon(String name) {
+    if (name == 'tshirt') return PhosphorIconsBold.tShirt;
+    if (name == 'scissors') return PhosphorIconsBold.scissors;
+    if (name == 'broom') return PhosphorIconsBold.broom;
+    if (name == 'car') return PhosphorIconsBold.carProfile;
+    return PhosphorIconsBold.star;
+  }
 
   @override
   Widget build(BuildContext context) {
+    if (activeServices.isEmpty) {
+      return Text('Loading services...', style: AppText.bodySm);
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text('Services I offer', style: AppText.label),
         const SizedBox(height: 8),
-        Row(
-          children: _options.map((opt) {
-            final active = selected.contains(opt.value);
-            return Expanded(
-              child: GestureDetector(
-                onTap: () => onToggle(opt.value),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  margin: const EdgeInsets.only(right: 8),
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  decoration: BoxDecoration(
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: activeServices.map((svc) {
+            final active = selected.contains(svc.slug);
+            return GestureDetector(
+              onTap: () => onToggle(svc.slug),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: active
+                      ? AppColors.orange.withValues(alpha: 0.12)
+                      : AppColors.surfaceLow,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
                     color: active
-                        ? AppColors.orange.withValues(alpha: 0.08)
-                        : AppColors.surfaceLow,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: active
-                          ? AppColors.orange.withValues(alpha: 0.4)
-                          : Colors.transparent,
-                      width: 1.5,
-                    ),
+                        ? AppColors.orange.withValues(alpha: 0.4)
+                        : Colors.transparent,
+                    width: 1.5,
                   ),
-                  child: Column(
-                    children: [
-                      PhosphorIcon(opt.icon,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    PhosphorIcon(_getIcon(svc.icon),
+                      color: active ? AppColors.orange : AppColors.muted,
+                      size: 18),
+                    const SizedBox(width: 8),
+                    Text(svc.name,
+                      style: AppText.chip.copyWith(
+                        fontSize: 13,
                         color: active ? AppColors.orange : AppColors.muted,
-                        size: 20),
-                      const SizedBox(height: 5),
-                      Text(opt.label,
-                        style: AppText.chip.copyWith(
-                          fontSize: 11,
-                          color: active ? AppColors.orange : AppColors.muted,
-                        )),
-                    ],
-                  ),
+                      )),
+                  ],
                 ),
               ),
             );
@@ -621,11 +643,11 @@ class _RoleSelector extends StatelessWidget {
         const SizedBox(height: 8),
         Row(
           children: [
-            _roleChip('provider', 'Offer services',
-                PhosphorIconsBold.wrench),
-            const SizedBox(width: 10),
             _roleChip('customer', 'Book services',
                 PhosphorIconsBold.shoppingBag),
+            const SizedBox(width: 10),
+            _roleChip('provider', 'Offer services',
+                PhosphorIconsBold.wrench),
           ],
         ),
       ],

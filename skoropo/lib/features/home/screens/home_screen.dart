@@ -8,16 +8,21 @@ import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../../core/utils/geohash.dart';
-import '../../auth/screens/auth_screen.dart';
 import '../../provider/screens/incoming_job_screen.dart';
+import '../../provider/screens/provider_profile_screen.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/app_map.dart';
-import '../../laundry/screens/laundry_order_screen.dart';
+import '../../order/screens/dynamic_order_screen.dart';
 import '../../laundry/screens/searching_screen.dart';
-import '../../laundry/screens/barber_order_screen.dart';
 import '../../tracking/screens/tracking_screen.dart';
 import '../../../core/theme/app_text.dart';
+import '../../../core/models/service_model.dart';
+import '../../../core/repositories/service_repository.dart';
+import '../../../core/utils/service_matcher.dart';
+import '../../orders/screens/orders_screen.dart';
+import '../../chat/screens/chat_list_screen.dart';
+import '../../../core/services/stream_service.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -40,15 +45,21 @@ class _HomeScreenState extends State<HomeScreen> {
   String _role      = 'customer'; // loaded from Firestore
   bool   _roleLoaded = false;
 
+  // Active services
+  List<ServiceModel> _activeServices = [];
+
   // Provider state
   bool         _isOnline        = false;
   bool         _togglingOnline  = false;
   final double _todayEarnings   = 0.0;
-  List<String> _providerServices = [];
 
   // Provider job listener
   StreamSubscription<QuerySnapshot>? _jobSub;
   bool _handlingJob = false;
+
+  // Stream Chat unread count
+  int _chatUnread = 0;
+  StreamSubscription<int>? _unreadSub;
 
   // Nearby providers (customer home screen)
   StreamSubscription<QuerySnapshot>? _providersSub;
@@ -61,6 +72,13 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _loadRole();
+    _loadServices();
+  }
+
+  Future<void> _loadServices() async {
+    final services = await ServiceRepository.getActiveServices();
+    if (!mounted) return;
+    setState(() => _activeServices = services);
   }
 
   Future<void> _loadRole() async {
@@ -70,15 +88,19 @@ class _HomeScreenState extends State<HomeScreen> {
     // Ensure FCM token is saved now that user is confirmed logged in
     NotificationService.saveTokenForCurrentUser();
 
+    // Connect to Stream Chat and listen for unread count
+    await StreamService.connectCurrentUser();
+    _unreadSub = StreamService.client.state.totalUnreadCountStream.listen((n) {
+      if (mounted) setState(() => _chatUnread = n);
+    });
+
     final doc = await FirebaseFirestore.instance.collection('users').doc(uid).get();
     if (!mounted) return;
     final isOnline = (doc.data()?['isOnline'] as bool?) ?? false;
-    final services = (doc.data()?['services'] as List?)?.cast<String>() ?? [];
     setState(() {
-      _role             = (doc.data()?['role'] as String?) ?? 'customer';
-      _isOnline         = isOnline;
-      _providerServices = services;
-      _roleLoaded       = true;
+      _role       = (doc.data()?['role'] as String?) ?? 'customer';
+      _isOnline   = isOnline;
+      _roleLoaded = true;
     });
 
     // Resume job listener if provider was already online
@@ -152,43 +174,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _onNav(int i) {
-    if (i == 3) {
-      // Profile tab — show logout dialog
-      showDialog(
-        context: context,
-        builder: (_) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          title: Text('Account', style: AppText.title.copyWith(fontSize: 18)),
-          content: Text('What would you like to do?', style: AppText.bodyMd),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text('Cancel', style: AppText.bodySm),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                Navigator.pop(context);
-                await FirebaseAuth.instance.signOut();
-                if (!mounted) return;
-                Navigator.of(context).pushAndRemoveUntil(
-                  MaterialPageRoute(builder: (_) => const AuthScreen()),
-                  (_) => false,
-                );
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.error,
-                foregroundColor: Colors.white,
-                elevation: 0,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              child: const Text('Log out'),
-            ),
-          ],
-        ),
-      );
-    } else {
-      setState(() => _navIndex = i);
-    }
+    setState(() => _navIndex = i);
   }
 
   Future<void> _toggleOnline() async {
@@ -210,11 +196,12 @@ class _HomeScreenState extends State<HomeScreen> {
             .collection('provider_locations')
             .doc(uid)
             .set({
-              'lat':      pos.latitude,
-              'lng':      pos.longitude,
-              'geohash':  Geohash.encode(pos.latitude, pos.longitude, precision: 6),
-              'isOnline': true,
-              'updatedAt': FieldValue.serverTimestamp(),
+              'lat':         pos.latitude,
+              'lng':         pos.longitude,
+              'geohash':     Geohash.encode(pos.latitude, pos.longitude, precision: 6),
+              'isOnline':    true,
+              'isAvailable': true,
+              'updatedAt':   FieldValue.serverTimestamp(),
             });
       } catch (_) {}
     } else {
@@ -298,14 +285,19 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  static const _chips = [
-    _Chip('Laundry',  PhosphorIconsBold.tShirt,       'Laundry near me now'),
-    _Chip('Haircut',  PhosphorIconsBold.scissors,      'Haircut at home today'),
-    _Chip('Cleaning', PhosphorIconsBold.broom,         'Home cleaning today'),
-    _Chip('Help now', PhosphorIconsBold.warningCircle, 'I need help urgently right now'),
-    _Chip('Under R100', PhosphorIconsBold.currencyDollar, 'Something under R100 nearby'),
-    _Chip('Handyman', PhosphorIconsBold.wrench,        'Fix something broken at home'),
-  ];
+  PhosphorIconData _getIcon(String name) {
+    if (name == 'tshirt') return PhosphorIconsBold.tShirt;
+    if (name == 'scissors') return PhosphorIconsBold.scissors;
+    if (name == 'broom') return PhosphorIconsBold.broom;
+    if (name == 'car') return PhosphorIconsBold.carProfile;
+    return PhosphorIconsBold.star;
+  }
+
+  List<_Chip> get _dynamicChips {
+    return _activeServices.map((svc) {
+      return _Chip(svc.name, _getIcon(svc.icon), svc.name.toLowerCase());
+    }).toList();
+  }
 
   int? _activeChip;
 
@@ -313,7 +305,7 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() {
       _activeChip = (_activeChip == i) ? null : i;
       if (_activeChip != null) {
-        _inputCtrl.text = _chips[i].intent;
+        _inputCtrl.text = _dynamicChips[i].intent;
         _showSubmit = true;
       } else {
         _inputCtrl.clear();
@@ -343,64 +335,39 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
-    final isBarber = text.contains('haircut') || text.contains('barber') || text.contains('hair');
+    final serviceId = ServiceMatcher.identify(text, _activeServices);
+    if (serviceId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not recognize the service. Please try again.')),
+      );
+      return;
+    }
 
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => isBarber
-            ? const BarberOrderScreen()
-            : const LaundryOrderScreen(),
+        builder: (_) => DynamicOrderScreen(serviceId: serviceId),
       ),
     );
   }
 
   void _startJobListener() {
     _jobSub?.cancel();
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+
+    // Scoped to bookings the Cloud Function has explicitly assigned to this provider.
+    // No client-side filtering needed — service matching and radius are handled server-side.
     _jobSub = FirebaseFirestore.instance
         .collection('bookings')
+        .where('assignedProviderId', isEqualTo: uid)
         .where('status', isEqualTo: 'pending')
         .snapshots()
         .listen((snap) async {
       if (!mounted || _handlingJob) return;
       if (snap.docs.isEmpty) return;
 
-      final uid      = FirebaseAuth.instance.currentUser?.uid;
-      final services = _providerServices;
-      final cutoff   = DateTime.now().subtract(const Duration(minutes: 10));
-
-      // Find first job this provider: hasn't declined, didn't create,
-      // matches their services, and was created within the last 10 minutes
-      QueryDocumentSnapshot<Map<String, dynamic>>? eligible;
-      for (final doc in snap.docs) {
-        final d = doc.data();
-        if (d['customerId'] == uid) continue;
-        final declined = (d['declinedBy'] as List?)?.cast<String>() ?? [];
-        if (uid != null && declined.contains(uid)) continue;
-        // Service type filter — skip if service doesn't match
-        // Empty services list means not yet loaded; skip all jobs to be safe
-        final jobService = d['service'] as String? ?? 'laundry';
-        if (!services.contains(jobService)) continue;
-        // Age filter — skip stale jobs
-        final createdAt = (d['createdAt'] as Timestamp?)?.toDate();
-        if (createdAt != null && createdAt.isBefore(cutoff)) continue;
-        eligible = doc;
-        break;
-      }
-      if (eligible == null) return;
-
-      final doc  = eligible;
+      final doc  = snap.docs.first;
       final data = doc.data();
-
-      // Fetch provider's real display name from Firestore
-      String providerName = 'Provider';
-      if (uid != null) {
-        try {
-          final userDoc = await FirebaseFirestore.instance.collection('users').doc(uid).get();
-          providerName = (userDoc.data()?['name'] as String?)
-              ?? (userDoc.data()?['displayName'] as String?)
-              ?? 'Provider';
-        } catch (_) {}
-      }
 
       if (!mounted || _handlingJob) return;
       _handlingJob = true;
@@ -408,12 +375,7 @@ class _HomeScreenState extends State<HomeScreen> {
         MaterialPageRoute(
           builder: (_) => IncomingJobScreen(
             bookingId:   doc.id,
-            bookingData: {
-              ...data,
-              'assignedProviderId': uid,
-              'providerName':   providerName,
-              'providerRating': 4.8,
-            },
+            bookingData: data,
           ),
         ),
       ).then((_) => _handlingJob = false);
@@ -429,6 +391,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     _jobSub?.cancel();
     _providersSub?.cancel();
+    _unreadSub?.cancel();
     _inputCtrl.dispose();
     _mapCtrl?.dispose();
     super.dispose();
@@ -476,8 +439,20 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       child: Scaffold(
         resizeToAvoidBottomInset: false,
-        body: Stack(
+        backgroundColor: AppColors.surfaceBase,
+        bottomNavigationBar: Container(
+          color: Colors.white,
+          child: _NavBar(
+            activeIndex:  _navIndex,
+            onTap:        _onNav,
+            chatUnread:   _chatUnread,
+          ),
+        ),
+        body: IndexedStack(
+          index: _navIndex,
           children: [
+            Stack(
+              children: [
             // ── Map ──────────────────────────────────
             AppMap(
               lat: _userLat ?? -25.7461,
@@ -518,7 +493,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       : _BottomSheet(
                           inputCtrl:      _inputCtrl,
                           showSubmit:     _showSubmit,
-                          chips:          _chips,
+                          chips:          _dynamicChips,
                           activeChip:     _activeChip,
                           navIndex:       _navIndex,
                           locationStatus: _locationStatus,
@@ -531,6 +506,11 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ],
         ),
+          OrdersScreen(role: _role),
+          const ChatListScreen(),
+          const ProviderProfileScreen(),
+        ],
+      ),
       ),
     );
   }
@@ -925,9 +905,6 @@ class _BottomSheet extends StatelessWidget {
                   ],
                 ),
               ),
-
-              // Nav bar
-              _NavBar(activeIndex: navIndex, onTap: onNav),
             ],
           ),
         ),
@@ -940,10 +917,15 @@ class _BottomSheet extends StatelessWidget {
 // NAV BAR
 // ──────────────────────────────────────────────────────────
 class _NavBar extends StatelessWidget {
-  final int           activeIndex;
+  final int               activeIndex;
   final ValueChanged<int> onTap;
+  final int               chatUnread;
 
-  const _NavBar({required this.activeIndex, required this.onTap});
+  const _NavBar({
+    required this.activeIndex,
+    required this.onTap,
+    this.chatUnread = 0,
+  });
 
   static const _items = [
     _NavItem(PhosphorIconsFill.mapTrifold,   PhosphorIconsRegular.mapTrifold,   'Explore'),
@@ -976,10 +958,36 @@ class _NavBar extends StatelessWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  PhosphorIcon(
-                    active ? _items[i].filled : _items[i].outline,
-                    color: active ? AppColors.orange : AppColors.muted,
-                    size:  22,
+                  Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      PhosphorIcon(
+                        active ? _items[i].filled : _items[i].outline,
+                        color: active ? AppColors.orange : AppColors.muted,
+                        size:  22,
+                      ),
+                      if (i == 2 && chatUnread > 0)
+                        Positioned(
+                          top: -4, right: -8,
+                          child: Container(
+                            padding: const EdgeInsets.all(3),
+                            constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
+                            decoration: const BoxDecoration(
+                              color: AppColors.error,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Text(
+                              chatUnread > 99 ? '99+' : '$chatUnread',
+                              style: const TextStyle(
+                                color:      Colors.white,
+                                fontSize:   9,
+                                fontWeight: FontWeight.w800,
+                              ),
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                   const SizedBox(height: 3),
                   Text(
@@ -1217,7 +1225,6 @@ class _ProviderSheet extends StatelessWidget {
                   ],
                 ),
               ),
-              _NavBar(activeIndex: navIndex, onTap: onNav),
             ],
           ),
         ),

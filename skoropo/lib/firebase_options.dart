@@ -17,7 +17,7 @@ class DefaultFirebaseOptions {
 
   static const FirebaseOptions android = FirebaseOptions(
     apiKey:            'AIzaSyCPTznH0o5ySnZ4Uy3WQJvRVeGYMQTICP4',
-    appId:             '1:808484903553:android:66ecdf8d6c9ff64815cb80',
+    appId:             '1:808484903553:android:405ae89cab264c6415cb80',
     messagingSenderId: '808484903553',
     projectId:         'skoropo',
     storageBucket:     'skoropo.firebasestorage.app',

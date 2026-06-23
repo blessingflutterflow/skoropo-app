@@ -7,9 +7,9 @@
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:808484903553:android:66ecdf8d6c9ff64815cb80",
+        "mobilesdk_app_id": "1:808484903553:android:405ae89cab264c6415cb80",
         "android_client_info": {
-          "package_name": "com.example.skoropo"
+          "package_name": "com.skoropo.app"
         }
       },
       "oauth_client": [],

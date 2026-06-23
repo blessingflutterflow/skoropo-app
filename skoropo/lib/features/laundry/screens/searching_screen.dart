@@ -64,7 +64,7 @@ class _SearchingScreenState extends State<SearchingScreen>
     final data   = snap.data() as Map<String, dynamic>;
     final status = data['status'] as String?;
 
-    // Update broadcast status so customer knows providers were notified
+    // Update broadcast status pill
     final broadcastStatus = data['broadcastStatus'] as String? ?? '';
     final notifiedCount   = (data['notifiedCount'] as num?)?.toInt() ?? 0;
     if (broadcastStatus != _broadcastStatus || notifiedCount != _notifiedCount) {
@@ -76,17 +76,52 @@ class _SearchingScreenState extends State<SearchingScreen>
       }
     }
 
+    // Auto-dismiss when Cloud Function signals no providers are available.
+    // Show a friendly message then pop after 2 seconds (no full 3-minute wait).
+    const failureStatuses = {
+      'no_providers_online',
+      'no_providers_nearby',
+      'no_providers_for_service',
+    };
+    if (failureStatuses.contains(broadcastStatus) && !_navigated) {
+      _navigated = true;
+      _bookingSub?.cancel();
+      _timeout?.cancel();
+
+      final msg = switch (broadcastStatus) {
+        'no_providers_online'      => 'No providers are online right now. Try again shortly.',
+        'no_providers_nearby'      => 'No providers within 7 km. Try again in a few minutes.',
+        'no_providers_for_service' => 'No providers available for this service right now.',
+        _                          => 'No providers available. Try again shortly.',
+      };
+
+      // Cancel the booking silently then dismiss with a SnackBar
+      FirebaseFirestore.instance
+          .collection('bookings')
+          .doc(widget.bookingId)
+          .update({'status': 'cancelled'});
+
+      Future.delayed(const Duration(seconds: 2), () {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(msg)),
+        );
+        Navigator.of(context).popUntil((r) => r.isFirst);
+      });
+      return;
+    }
+
     if (status == 'accepted') {
       _navigated = true;
       _bookingSub?.cancel();
+      _timeout?.cancel();
       if (!mounted) return;
 
-      // Merge live provider data into bookingData
       final merged = Map<String, dynamic>.from(widget.bookingData)
         ..addAll({
           'bookingId':  widget.bookingId,
           'providerId': data['providerId'],
-          'provider':   data['provider'],   // provider name/rating written by Cloud Function
+          'provider':   data['provider'],
         });
 
       Navigator.of(context).pushReplacement(

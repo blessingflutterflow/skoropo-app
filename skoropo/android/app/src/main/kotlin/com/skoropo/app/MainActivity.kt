@@ -1,4 +1,4 @@
-package com.example.skoropo
+package com.skoropo.app
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
